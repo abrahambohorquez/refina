@@ -1,26 +1,33 @@
 """Exact minimisation of  sum_p U_p(l_p)  s.t. |l_p - l_q| <= cap  for 4-neighbours p, q on a masked 2D grid.
 
-Ishikawa construction (Ishikawa 2003; Li, Wu, Chen and Sonka 2006) solved with PyMaxflow (Boykov-Kolmogorov).
-Each node p with K + 1 labels gets K graph nodes "l_p >= k", k = 1..K. Column edges carry the unary
-(minus its per-node minimum); infinite reverse edges keep each column monotone; the hard cap is the pair of
-infinite edges  [l_p >= k] -> [l_q >= k - cap]  and the symmetric one. The label is the number of graph nodes
-of the column on the source side.
+Ishikawa construction (Ishikawa 2003; Li, Wu, Chen and Sonka 2006). Each node p with K + 1 labels gets K graph
+nodes "l_p >= k", k = 1..K. Column edges carry the unary (minus its per-node minimum); infinite reverse edges keep
+each column monotone; the hard cap is the pair of infinite edges  [l_p >= k] -> [l_q >= k - cap]  and the symmetric
+one. The label is the number of graph nodes of the column on the source side.
 
+Max-flow back ends:
+
+- ``"dinic"`` (default): Dinic's algorithm with float64 capacities, part of this package (``refina.dinic``, numba).
+  The source side is the largest minimum-cut source set (every node that cannot reach the sink in the residual
+  graph), which is unique for a given graph.
+- ``"pymaxflow"``: PyMaxflow (Boykov-Kolmogorov, GPL), float capacities. Optional: imported only when requested,
+  not a dependency of this package.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-import maxflow
 import numpy as np
 
-INF = 1e9
+INF = 1e9                 # "infinite" capacity
+SOLVERS = ("dinic", "pymaxflow")
+TOL = 0.0                 # dinic: an arc is usable while its residual capacity is > TOL (exact float64 test)
 
 
 @dataclass
 class CutResult:
     labels: np.ndarray       # (n,) int, in the row-major order of the domain mask
-    energy: float            # sum of the shifted unary at the solution (= max-flow value)
+    energy: float            # sum of the shifted float unary at the solution (= max-flow value)
     flow: float
     pi: np.ndarray           # neighbour pairs (indices into labels)
     pj: np.ndarray
@@ -36,19 +43,30 @@ def neighbour_pairs(dom: np.ndarray):
     return np.concatenate([p[0] for p in pares]), np.concatenate([p[1] for p in pares])
 
 
-def solve(dom: np.ndarray, U: np.ndarray, cap: int = 2) -> CutResult:
-    """dom (H, W) bool; U (n, NL) unary in row-major order of dom; cap = max label difference between neighbours.
+def energy(U: np.ndarray, labels: np.ndarray) -> float:
+    """Float energy sum_p U_p(l_p) (no pairwise term: the cap is a hard constraint)."""
+    U = np.asarray(U, np.float64)
+    return float(U[np.arange(len(labels)), np.asarray(labels, np.int64)].sum())
 
-    Raises AssertionError if the cut is not monotone, violates the cap, or energy != flow (sanity checks).
-    """
-    n = int(dom.sum()); NL = U.shape[1]; K = NL - 1
-    assert U.shape[0] == n, (U.shape, n)
-    pi, pj = neighbour_pairs(dom)
-    if n == 0:
-        return CutResult(np.zeros(0, np.int8), 0.0, 0.0, pi, pj)
-    Us = (U - U.min(1, keepdims=True)).astype(np.float64)
-    if K == 0:
-        return CutResult(np.zeros(n, np.int8), 0.0, 0.0, pi, pj)
+
+def _constraint_edges(pi, pj, K, cap):
+    ks = np.arange(cap + 1, K + 1)                 # [l_x >= k] => [l_y >= k - cap], node index k - 1
+    out = []
+    if len(ks) and len(pi):
+        for x, y in ((pi, pj), (pj, pi)):
+            out.append(((x[:, None] * K + (ks - 1)[None, :]).ravel(), (y[:, None] * K + (ks - 1 - cap)[None, :]).ravel()))
+    return out
+
+
+def _labels_from_source_side(fuente, n, K):
+    f = fuente.reshape(n, K)
+    lab = f.sum(1)
+    assert (f == (np.arange(K)[None, :] < lab[:, None])).all(), "labels not monotone"
+    return lab
+
+
+def _solve_pymaxflow(Us, n, K, pi, pj, cap):
+    import maxflow                                  # optional (GPL); only on request
     g = maxflow.Graph[float](n * K, n * (K - 1) + 2 * len(pi) * max(K - cap, 0))
     g.add_nodes(n * K)
     base = np.arange(n, dtype=np.int64) * K
@@ -56,18 +74,46 @@ def solve(dom: np.ndarray, U: np.ndarray, cap: int = 2) -> CutResult:
     g.add_grid_tedges(base + K - 1, np.zeros(n), Us[:, K])
     ci = (base[:, None] + np.arange(K - 1)[None, :]).ravel()
     g.add_edges(ci, ci + 1, Us[:, 1:K].ravel(), np.full(ci.size, INF))
-    ks = np.arange(cap + 1, K + 1)                 # [l_x >= k] => [l_y >= k - cap], node index k - 1
-    if len(ks) and len(pi):
-        for x, y in ((pi, pj), (pj, pi)):
-            src = (x[:, None] * K + (ks - 1)[None, :]).ravel(); dst = (y[:, None] * K + (ks - 1 - cap)[None, :]).ravel()
-            g.add_edges(src, dst, np.full(src.size, INF), np.zeros(src.size))
+    for src, dst in _constraint_edges(pi, pj, K, cap):
+        g.add_edges(src, dst, np.full(src.size, INF), np.zeros(src.size))
     flujo = g.maxflow()
-    seg = g.get_grid_segments(np.arange(n * K, dtype=np.int64)).reshape(n, K)   # True = sink side
-    fuente = ~seg
-    lab = fuente.sum(1)
-    assert (fuente == (np.arange(K)[None, :] < lab[:, None])).all(), "labels not monotone"
+    seg = g.get_grid_segments(np.arange(n * K, dtype=np.int64))   # True = sink side
+    return _labels_from_source_side(~seg, n, K), float(flujo)
+
+
+def _solve_dinic(Us, n, K, pi, pj, cap):
+    from .dinic import min_cut
+    N = n * K; S, T = N, N + 1
+    base = np.arange(n, dtype=np.int64) * K
+    ci = (base[:, None] + np.arange(K - 1)[None, :]).ravel()
+    parts = [(np.full(n, S), base, Us[:, 0], np.zeros(n)),            # source -> [l >= 1]: cost of label 0
+             (base + K - 1, np.full(n, T), Us[:, K], np.zeros(n)),    # [l >= K] -> sink: cost of label K
+             (ci, ci + 1, Us[:, 1:K].ravel(), np.full(ci.size, INF))]  # column: cost of label k / monotone
+    for a, b in _constraint_edges(pi, pj, K, cap):
+        parts.append((a, b, np.full(a.size, INF), np.zeros(a.size)))
+    src, dst, cf, cr = (np.concatenate([p[i] for p in parts]) for i in range(4))
+    keep = (cf > 0) | (cr > 0)
+    flujo, fuente = min_cut(src[keep], dst[keep], cf[keep], cr[keep], N + 2, S, T, TOL)
+    return _labels_from_source_side(fuente[:N], n, K), flujo
+
+
+def solve(dom: np.ndarray, U: np.ndarray, cap: int = 2, solver: str = "dinic") -> CutResult:
+    """dom (H, W) bool; U (n, NL) unary in row-major order of dom; cap = max label difference between neighbours.
+
+    Raises AssertionError if the cut is not monotone, violates the cap, or its energy differs from the flow.
+    """
+    if solver not in SOLVERS:
+        raise ValueError(f"solver must be one of {SOLVERS}")
+    n = int(dom.sum()); NL = U.shape[1]; K = NL - 1
+    assert U.shape[0] == n, (U.shape, n)
+    pi, pj = neighbour_pairs(dom)
+    dt = np.int8 if NL <= 127 else np.int32
+    if n == 0 or K == 0:
+        return CutResult(np.zeros(n, dt), 0.0, 0.0, pi, pj)
+    Us = (U - U.min(1, keepdims=True)).astype(np.float64)
+    fn = _solve_pymaxflow if solver == "pymaxflow" else _solve_dinic
+    lab, flujo = fn(Us, n, K, pi, pj, cap)
     e = float(Us[np.arange(n), lab].sum())
     assert abs(e - flujo) <= 1e-6 * max(1.0, flujo) + 1e-3, f"energy {e} != flow {flujo}"
     assert (np.abs(lab[pi].astype(int) - lab[pj]) <= cap).all() and lab.min() >= 0 and lab.max() <= K
-    dt = np.int8 if NL <= 127 else np.int32
-    return CutResult(lab.astype(dt), e, float(flujo), pi, pj)
+    return CutResult(lab.astype(dt), e, flujo, pi, pj)

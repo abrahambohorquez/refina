@@ -1,8 +1,8 @@
 # REFINA
 
 REFINA moves every node of a tifxyz surface along its normal onto the nearest sheet of a binary sheet
-prediction (for example the m7 surface model), under a hard smoothness cap. The problem is solved exactly
-with an Ishikawa graph cut. A tifxyz goes in and a tifxyz with the same grid comes out, so the result opens in
+prediction (for example the m7 surface model), under a hard smoothness cap. The problem is solved as a minimum
+cut on an Ishikawa graph. A tifxyz goes in and a tifxyz with the same grid comes out, so the result opens in
 VC3D like any other segment.
 
 It was written to pull the windings of a spiral fit onto the papyrus, but it works on any tifxyz folder.
@@ -21,16 +21,25 @@ For each surface:
    `U_p(d) = min(distance from d to the nearest run centroid, 6) + 0.01·|d|`
 
 5. The labels are chosen to minimise `Σ_p U_p(d(p))` subject to `|d(p) − d(q)| ≤ cap` (default 1 voxel) for
-   every pair of 4-neighbours on the dense grid. This is solved exactly by min-cut with the Ishikawa construction
-   (PyMaxflow, Boykov–Kolmogorov). Each node gets one graph node per threshold `[d(p) ≥ k]`. Column edges carry
-   the unary, and infinite edges `[d(p) ≥ k] → [d(q) ≥ k − cap]` enforce the cap.
+   every pair of 4-neighbours on the dense grid, by a minimum cut on the Ishikawa construction. Each node gets one
+   graph node per threshold `[d(p) ≥ k]`. Column edges carry the unary, and infinite edges
+   `[d(p) ≥ k] → [d(q) ≥ k − cap]` enforce the cap.
+
+   The default max-flow solver (`--solver dinic`) is the package's own implementation of Dinic's algorithm. It
+   uses float64 capacities and is compiled with numba; the first call compiles it, which takes a few seconds, and
+   the compiled code is cached. The returned cut is the largest minimum-cut source set, which is unique for a
+   given graph.
+
+   `--solver pymaxflow` uses PyMaxflow (Boykov–Kolmogorov, float capacities) instead, if it is installed. It is
+   faster, and its cut is the same up to exact ties.
 6. Each native node moves by the label of its dense node, along that node's normal.
 
 ## Installation
 
 ```
-pip install .                 # numpy, scipy, tifffile, zarr, PyMaxflow
+pip install .                 # numpy, scipy, tifffile, zarr, numba
 pip install .[remote]         # adds fsspec/aiohttp/s3fs for http(s):// and s3:// volumes
+pip install .[pymaxflow]      # optional GPL back end for --solver pymaxflow
 pip install .[test] && pytest
 ```
 
@@ -50,6 +59,7 @@ refina --tifxyz IN_DIR --m7 VOLUME.zarr --out OUT_DIR [--cap 1.0 --labels=-5:5:0
   threshold is 0.5 of that.
 - `--labels` takes `start:stop:step` in voxels, inclusive. It starts with a minus sign, so write it with `=`.
 - `--zmin/--zmax` limit the solved domain to a z band. Nodes outside it are not moved.
+- `--solver` chooses the max-flow back end: `dinic` (default) or `pymaxflow` (optional, installed separately).
 - `--nproc` sets the number of processes for volume sampling. `--jobs` sets how many surfaces are solved in parallel.
 - `--save-labels DIR` also writes the labels (`<name>.npy`, int8 on the dense grid, −1 outside the domain).
 
@@ -109,10 +119,14 @@ tests/       solver vs exhaustive enumeration, tifxyz round trip, synthetic flat
   (doi:10.1109/TPAMI.2003.1233908). The hard smoothness constraint follows the optimal-surface formulation of K. Li,
   X. Wu, D. Z. Chen and M. Sonka, "Optimal surface segmentation in volumetric images — a graph-theoretic approach",
   *IEEE TPAMI* 28(1):119–134, 2006 (doi:10.1109/TPAMI.2006.19).
-- **Max-flow.** [PyMaxflow](https://github.com/pmneila/PyMaxflow) by Pablo Márquez Neila wraps the max-flow code
-  of Y. Boykov and V. Kolmogorov, "An experimental comparison of min-cut/max-flow algorithms for energy
-  minimization in vision", *IEEE TPAMI* 26(9):1124–1137, 2004. PyMaxflow is distributed under the GPL and is
-  installed as a separate dependency; it is not included in this repository.
+- **Max-flow.** The default solver implements E. A. Dinic, "Algorithm for solution of a problem of maximum flow
+  in networks with power estimation", *Soviet Mathematics Doklady* 11:1277–1280, 1970. It is compiled with
+  [numba](https://numba.pydata.org) (BSD licence).
+- **Optional back end.** [PyMaxflow](https://github.com/pmneila/PyMaxflow) by Pablo Márquez Neila wraps the max-flow
+  code of Y. Boykov and V. Kolmogorov, "An experimental comparison of min-cut/max-flow algorithms for energy
+  minimization in vision", *IEEE TPAMI* 26(9):1124–1137, 2004. PyMaxflow is distributed under the GPL. It is not
+  a dependency of REFINA and is not included in this repository. It is imported only when `--solver pymaxflow`
+  is requested.
 - Data: Vesuvius Challenge open data (scrollprize.org).
 
 ## Licence

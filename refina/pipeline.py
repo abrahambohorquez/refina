@@ -32,6 +32,7 @@ class Params:
     scale: float = 255.0        # volume value that means "sheet" (stack = value / scale)
     zmin: float | None = None   # optional z band of the solved domain [zmin, zmax)
     zmax: float | None = None
+    solver: str = "dinic"       # max-flow back end: "dinic" (default) or "pymaxflow" (optional, GPL)
 
     def cap_labels(self) -> int:
         SL = np.asarray(self.labels, np.float32)
@@ -53,10 +54,10 @@ def domain(P2, M2, prm: Params):
 
 
 def _solve_task(args):
-    name, dom, U, cap = args
+    name, dom, U, cap, solver = args
     t0 = time.time()
-    r = solve(dom, U, cap)
-    return name, r.labels, r.pi, r.pj, time.time() - t0
+    r = solve(dom, U, cap, solver=solver)
+    return name, r, time.time() - t0
 
 
 def refine(in_dir: str, volume, out_dir: str, prm: Params | None = None, include: str = "*", exclude: str | None = None,
@@ -111,7 +112,7 @@ def refine(in_dir: str, volume, out_dir: str, prm: Params | None = None, include
             U, nruns = unary(stack[a:a + n], offsets, SL, prm.dist_cap, prm.eps, prm.sample_step, prm.threshold, prm.max_run)
             a += n
             summary["surfaces"][S.name] = dict(nodes=n, frac_nodes_with_run=float((nruns > 0).mean()) if n else 0.0)
-            tasks.append((S.name, dom, U.astype(np.float32), cap))
+            tasks.append((S.name, dom, U.astype(np.float32), cap, prm.solver))
         del stack
         if jobs > 1 and len(tasks) > 1:
             ctx = mp.get_context("fork") if "fork" in mp.get_all_start_methods() else mp.get_context("spawn")
@@ -120,7 +121,8 @@ def refine(in_dir: str, volume, out_dir: str, prm: Params | None = None, include
         else:
             res = {t[0]: _solve_task(t) for t in tasks}
         for p, S, N2, dom in items:
-            _, lab, pi, pj, secs = res[S.name]
+            _, r, secs = res[S.name]
+            lab, pi, pj = r.labels, r.pi, r.pj
             L = np.full(dom.shape, -1, np.int8 if len(SL) <= 127 else np.int32); L[dom] = lab
             if labels_dir:
                 np.save(os.path.join(labels_dir, S.name + ".npy"), L)
@@ -130,7 +132,7 @@ def refine(in_dir: str, volume, out_dir: str, prm: Params | None = None, include
             write_tifxyz(o, X, meta, valid=S.valid)
             st = summary["surfaces"][S.name]
             nl = len(SL)
-            st.update(seconds_solver=secs, native_nodes_moved=int(moved.sum()),
+            st.update(solver=prm.solver, seconds_solver=secs, energy=r.energy, native_nodes_moved=int(moved.sum()),
                       abs_d_max=float(np.abs(dn[moved]).max()) if moved.any() else 0.0,
                       frac_nodes_at_label_bound=float(((lab == 0) | (lab == nl - 1)).mean()) if len(lab) else 0.0,
                       frac_edges_at_cap=float((np.abs(lab[pi].astype(int) - lab[pj]) == cap).mean()) if len(pi) else 0.0)

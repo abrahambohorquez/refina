@@ -30,6 +30,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--zmax", type=float, default=None, help="solve only nodes with z < zmax")
     ap.add_argument("--include", default="*", help="glob on surface directory names (default *)")
     ap.add_argument("--exclude", default=None, help="glob on surface directory names to skip, e.g. '*_spliced'")
+    ap.add_argument("--solver", choices=["dinic", "pymaxflow"], default="dinic",
+                    help="max-flow back end: dinic (default; float64, numba) or pymaxflow (optional, GPL, installed separately)")
     ap.add_argument("--nproc", type=int, default=4, help="processes for volume sampling (default 4)")
     ap.add_argument("--jobs", type=int, default=1, help="surfaces solved in parallel (default 1)")
     ap.add_argument("--batch-nodes", type=int, default=20_000_000, help="refined-grid nodes sampled per batch (default 2e7)")
@@ -40,7 +42,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv=None) -> int:
     a = build_parser().parse_args(argv)
     prm = Params(labels=parse_labels(a.labels).tolist(), cap=a.cap, grid=a.grid, window=a.window, sample_step=a.sample_step,
-                 max_run=a.max_run, dist_cap=a.dist_cap, eps=a.eps, threshold=a.threshold, scale=a.scale, zmin=a.zmin, zmax=a.zmax)
+                 max_run=a.max_run, dist_cap=a.dist_cap, eps=a.eps, threshold=a.threshold, scale=a.scale, zmin=a.zmin, zmax=a.zmax, solver=a.solver)
     if len(prm.labels) < 2:
         raise SystemExit("--labels needs at least two labels")
     s = refine(a.tifxyz, a.m7, a.out, prm, include=a.include, exclude=a.exclude, nproc=a.nproc, jobs=a.jobs,
