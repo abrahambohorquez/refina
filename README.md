@@ -32,6 +32,8 @@ For each surface:
 
    `--solver pymaxflow` uses PyMaxflow (Boykov–Kolmogorov, float capacities) instead, if it is installed. It is
    faster, and its cut is the same up to exact ties.
+   When two solvers reach the same energy but return different labels (as happened with a scipy back end that was
+   tried and dropped), the labels are alternative optima at ties, not an error.
 6. Each native node moves by the label of its dense node, along that node's normal.
 
 ## Installation
@@ -120,7 +122,8 @@ tests/       solver vs exhaustive enumeration, tifxyz round trip, synthetic flat
   X. Wu, D. Z. Chen and M. Sonka, "Optimal surface segmentation in volumetric images — a graph-theoretic approach",
   *IEEE TPAMI* 28(1):119–134, 2006 (doi:10.1109/TPAMI.2006.19).
 - **Max-flow.** The default solver implements E. A. Dinic, "Algorithm for solution of a problem of maximum flow
-  in networks with power estimation", *Soviet Mathematics Doklady* 11:1277–1280, 1970. It is compiled with
+  in a network with power estimation", *Soviet Mathematics Doklady* 11:1277–1280, 1970 (English translation of
+  *Doklady Akademii Nauk SSSR* 194(4):754–757, 1970, where the author is spelled Dinitz). It is compiled with
   [numba](https://numba.pydata.org) (BSD licence).
 - **Optional back end.** [PyMaxflow](https://github.com/pmneila/PyMaxflow) by Pablo Márquez Neila wraps the max-flow
   code of Y. Boykov and V. Kolmogorov, "An experimental comparison of min-cut/max-flow algorithms for energy
