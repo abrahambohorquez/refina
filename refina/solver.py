@@ -10,6 +10,9 @@ Max-flow back ends:
 - ``"dinic"`` (default): Dinic's algorithm with float64 capacities, part of this package (``refina.dinic``, numba).
   The source side is the largest minimum-cut source set (every node that cannot reach the sink in the residual
   graph), which is unique for a given graph.
+- ``"mbk"``: Boykov-Kolmogorov, ``mbk_r.h`` of Jensen and Jeppesen (MIT), float64 capacities, through the optional
+  compiled extension ``refina._mbk_ext``. If the extension is not built, requesting it raises ``ImportError``; there
+  is no silent fallback. The cut is a minimum cut but not always the same one as Dinic's when there are ties.
 - ``"pymaxflow"``: PyMaxflow (Boykov-Kolmogorov, GPL), float capacities. Optional: imported only when requested,
   not a dependency of this package.
 """
@@ -19,9 +22,17 @@ from dataclasses import dataclass
 
 import numpy as np
 
-INF = 1e9                 # "infinite" capacity
-SOLVERS = ("dinic", "pymaxflow")
+SOLVERS = ("dinic", "mbk", "pymaxflow")
 TOL = 0.0                 # dinic: an arc is usable while its residual capacity is > TOL (exact float64 test)
+
+
+def instance_inf(Us: np.ndarray) -> float:
+    """"Infinite" capacity of one instance: 10 x (sum of the finite capacities) + 1, so that no minimum cut can
+    pay for an infinite arc and the value is never larger than the instance needs (float64 precision)."""
+    tot = float(np.sum(Us, dtype=np.float64))
+    if not np.isfinite(tot) or (Us < 0).any():
+        raise ValueError("unary costs must be finite and, after the per-node shift, non-negative")
+    return 10.0 * tot + 1.0
 
 
 @dataclass
@@ -65,7 +76,7 @@ def _labels_from_source_side(fuente, n, K):
     return lab
 
 
-def _solve_pymaxflow(Us, n, K, pi, pj, cap):
+def _solve_pymaxflow(Us, n, K, pi, pj, cap, INF):
     import maxflow                                  # optional (GPL); only on request
     g = maxflow.Graph[float](n * K, n * (K - 1) + 2 * len(pi) * max(K - cap, 0))
     g.add_nodes(n * K)
@@ -81,8 +92,8 @@ def _solve_pymaxflow(Us, n, K, pi, pj, cap):
     return _labels_from_source_side(~seg, n, K), float(flujo)
 
 
-def _solve_dinic(Us, n, K, pi, pj, cap):
-    from .dinic import min_cut
+def _build_graph(Us, n, K, pi, pj, cap, INF):
+    """Edge list of the Ishikawa graph: (src, dst, cap_fwd, cap_rev, n_nodes, S, T), zero-capacity arcs dropped."""
     N = n * K; S, T = N, N + 1
     base = np.arange(n, dtype=np.int64) * K
     ci = (base[:, None] + np.arange(K - 1)[None, :]).ravel()
@@ -93,8 +104,26 @@ def _solve_dinic(Us, n, K, pi, pj, cap):
         parts.append((a, b, np.full(a.size, INF), np.zeros(a.size)))
     src, dst, cf, cr = (np.concatenate([p[i] for p in parts]) for i in range(4))
     keep = (cf > 0) | (cr > 0)
-    flujo, fuente = min_cut(src[keep], dst[keep], cf[keep], cr[keep], N + 2, S, T, TOL)
-    return _labels_from_source_side(fuente[:N], n, K), flujo
+    return src[keep], dst[keep], cf[keep], cr[keep], N + 2, S, T
+
+
+def _solve_dinic(Us, n, K, pi, pj, cap, INF):
+    from .dinic import min_cut
+    src, dst, cf, cr, nn, S, T = _build_graph(Us, n, K, pi, pj, cap, INF)
+    flujo, fuente = min_cut(src, dst, cf, cr, nn, S, T, TOL)
+    return _labels_from_source_side(fuente[:n * K], n, K), flujo
+
+
+def _solve_mbk(Us, n, K, pi, pj, cap, INF):
+    try:
+        from . import _mbk_ext
+    except ImportError as e:
+        raise ImportError("solver 'mbk' needs the compiled extension refina._mbk_ext, which is not built in this "
+                          "installation (it needs a C++ compiler and pybind11 at install time; reinstall with "
+                          "`pip install .` after installing them). Use solver='dinic' instead.") from e
+    src, dst, cf, cr, nn, S, T = _build_graph(Us, n, K, pi, pj, cap, INF)
+    flujo, fuente = _mbk_ext.min_cut(src, dst, cf, cr, nn, S, T)
+    return _labels_from_source_side(fuente[:n * K], n, K), float(flujo)
 
 
 def solve(dom: np.ndarray, U: np.ndarray, cap: int = 2, solver: str = "dinic") -> CutResult:
@@ -111,8 +140,8 @@ def solve(dom: np.ndarray, U: np.ndarray, cap: int = 2, solver: str = "dinic") -
     if n == 0 or K == 0:
         return CutResult(np.zeros(n, dt), 0.0, 0.0, pi, pj)
     Us = (U - U.min(1, keepdims=True)).astype(np.float64)
-    fn = _solve_pymaxflow if solver == "pymaxflow" else _solve_dinic
-    lab, flujo = fn(Us, n, K, pi, pj, cap)
+    fn = {"dinic": _solve_dinic, "mbk": _solve_mbk, "pymaxflow": _solve_pymaxflow}[solver]
+    lab, flujo = fn(Us, n, K, pi, pj, cap, instance_inf(Us))
     e = float(Us[np.arange(n), lab].sum())
     assert abs(e - flujo) <= 1e-6 * max(1.0, flujo) + 1e-3, f"energy {e} != flow {flujo}"
     assert (np.abs(lab[pi].astype(int) - lab[pj]) <= cap).all() and lab.min() >= 0 and lab.max() <= K

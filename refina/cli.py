@@ -30,8 +30,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--zmax", type=float, default=None, help="solve only nodes with z < zmax")
     ap.add_argument("--include", default="*", help="glob on surface directory names (default *)")
     ap.add_argument("--exclude", default=None, help="glob on surface directory names to skip, e.g. '*_spliced'")
-    ap.add_argument("--solver", choices=["dinic", "pymaxflow"], default="dinic",
-                    help="max-flow back end: dinic (default; float64, numba) or pymaxflow (optional, GPL, installed separately)")
+    ap.add_argument("--solver", choices=["dinic", "mbk", "pymaxflow"], default="dinic",
+                    help="max-flow back end: dinic (default; float64, numba), mbk (Boykov-Kolmogorov, MIT; needs the optional "
+                         "compiled extension) or pymaxflow (optional, GPL, installed separately)")
     ap.add_argument("--nproc", type=int, default=4, help="processes for volume sampling (default 4)")
     ap.add_argument("--jobs", type=int, default=1, help="surfaces solved in parallel (default 1)")
     ap.add_argument("--batch-nodes", type=int, default=20_000_000, help="refined-grid nodes sampled per batch (default 2e7)")

@@ -32,7 +32,7 @@ class Params:
     scale: float = 255.0        # volume value that means "sheet" (stack = value / scale)
     zmin: float | None = None   # optional z band of the solved domain [zmin, zmax)
     zmax: float | None = None
-    solver: str = "dinic"       # max-flow back end: "dinic" (default) or "pymaxflow" (optional, GPL)
+    solver: str = "dinic"       # max-flow back end: "dinic" (default), "mbk" (optional compiled extension) or "pymaxflow" (optional, GPL)
 
     def cap_labels(self) -> int:
         SL = np.asarray(self.labels, np.float32)

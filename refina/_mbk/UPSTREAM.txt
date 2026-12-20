@@ -1,0 +1,4 @@
+mbk_r.h and LICENSE.txt are verbatim copies of reimpls/mbk_r.h and reimpls/LICENSE.txt from
+https://github.com/patmjen/maxflow_algorithms (MIT licence, Copyright (c) 2021 Patrick M. Jensen & Niels Jeppesen),
+fetched at commit 85d9f258c822498e402010b5f43c3369e0754452. mbk_r.h includes only standard-library headers.
+The files in this folder are not modified. mbk_ext.cpp is REFINA's own binding (MIT, see ../../LICENSE).

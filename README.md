@@ -30,8 +30,15 @@ For each surface:
    the compiled code is cached. The returned cut is the largest minimum-cut source set, which is unique for a
    given graph.
 
+   `--solver mbk` uses `mbk_r.h` (a reimplementation of the Boykov–Kolmogorov algorithm, float64 capacities)
+   through an optional compiled extension, `refina._mbk_ext`. It is the recommended back end when the extension is
+   built: end to end it was 13 to 15 times faster than Dinic on typical and large instances (about 225 000 and 410 000
+   nodes, 20 label steps, cap 2; median of 5 runs on a shared 32-core CPU), with the same cut value and the same
+   labelling energy. If the extension is not built, `--solver mbk` stops with an error; it never falls back to
+   another solver. `dinic` stays the default because it needs no compiler.
+
    `--solver pymaxflow` uses PyMaxflow (Boykov–Kolmogorov, float capacities) instead, if it is installed. It is
-   faster, and its cut is the same up to exact ties.
+   faster than Dinic, and its cut is the same up to exact ties.
    When two solvers reach the same energy but return different labels (as happened with a scipy back end that was
    tried and dropped), the labels are alternative optima at ties, not an error.
 6. Each native node moves by the label of its dense node, along that node's normal.
@@ -39,11 +46,15 @@ For each surface:
 ## Installation
 
 ```
-pip install .                 # numpy, scipy, tifffile, zarr, numba
+pip install .                 # numpy, scipy, tifffile, zarr, numba (+ the optional mbk extension if a C++ compiler is found)
 pip install .[remote]         # adds fsspec/aiohttp/s3fs for http(s):// and s3:// volumes
 pip install .[pymaxflow]      # optional GPL back end for --solver pymaxflow
 pip install .[test] && pytest
 ```
+
+The `mbk` back end is a compiled extension (C++14, pybind11). `pip install .` builds it when pybind11 and a C++
+compiler are available and installs the package without it otherwise; `python -c "import refina._mbk_ext"` tells
+which case you are in. Everything except `--solver mbk` works without it.
 
 Python ≥ 3.10. CPU only.
 
@@ -61,7 +72,8 @@ refina --tifxyz IN_DIR --m7 VOLUME.zarr --out OUT_DIR [--cap 1.0 --labels=-5:5:0
   threshold is 0.5 of that.
 - `--labels` takes `start:stop:step` in voxels, inclusive. It starts with a minus sign, so write it with `=`.
 - `--zmin/--zmax` limit the solved domain to a z band. Nodes outside it are not moved.
-- `--solver` chooses the max-flow back end: `dinic` (default) or `pymaxflow` (optional, installed separately).
+- `--solver` chooses the max-flow back end: `dinic` (default), `mbk` (needs the compiled extension, see Installation) or
+  `pymaxflow` (optional, installed separately).
 - `--nproc` sets the number of processes for volume sampling. `--jobs` sets how many surfaces are solved in parallel.
 - `--save-labels DIR` also writes the labels (`<name>.npy`, int8 on the dense grid, −1 outside the domain).
 
@@ -125,6 +137,10 @@ tests/       solver vs exhaustive enumeration, tifxyz round trip, synthetic flat
   in a network with power estimation", *Soviet Mathematics Doklady* 11:1277–1280, 1970 (English translation of
   *Doklady Akademii Nauk SSSR* 194(4):754–757, 1970, where the author is spelled Dinitz). It is compiled with
   [numba](https://numba.pydata.org) (BSD licence).
+- **mbk back end.** `mbk_r.h` from [patmjen/maxflow_algorithms](https://github.com/patmjen/maxflow_algorithms)
+  (MIT, Patrick M. Jensen & Niels Jeppesen; copyright line and licence text in `refina/_mbk/LICENSE.txt`, upstream
+  commit in `refina/_mbk/UPSTREAM.txt`), a reimplementation of Boykov–Kolmogorov; Jensen et al. 2022 review. The
+  header is included unmodified; `refina/_mbk/mbk_ext.cpp` is REFINA's own binding.
 - **Optional back end.** [PyMaxflow](https://github.com/pmneila/PyMaxflow) by Pablo Márquez Neila wraps the max-flow
   code of Y. Boykov and V. Kolmogorov, "An experimental comparison of min-cut/max-flow algorithms for energy
   minimization in vision", *IEEE TPAMI* 26(9):1124–1137, 2004. PyMaxflow is distributed under the GPL. It is not

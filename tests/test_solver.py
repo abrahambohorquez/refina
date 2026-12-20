@@ -7,7 +7,8 @@ import pytest
 
 from refina.solver import neighbour_pairs, solve
 
-SOLVERS = ["dinic"] + (["pymaxflow"] if importlib.util.find_spec("maxflow") else [])
+HAVE_MBK = importlib.util.find_spec("refina._mbk_ext") is not None
+SOLVERS = ["dinic"] + (["mbk"] if HAVE_MBK else []) + (["pymaxflow"] if importlib.util.find_spec("maxflow") else [])
 
 
 def brute_force(dom, U, cap):
@@ -130,3 +131,55 @@ def test_default_path_does_not_import_pymaxflow():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     out = subprocess.run([sys.executable, "-c", code], cwd=root, capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "False"
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_mbk_matches_dinic_random(seed):
+    """mbk and Dinic: same cut value and same labelling energy on random masked grids (labels may differ at ties)."""
+    if not HAVE_MBK:
+        pytest.skip("compiled extension refina._mbk_ext not built")
+    rng = np.random.default_rng(1000 + seed)
+    H, W = int(rng.integers(2, 25)), int(rng.integers(2, 25))
+    dom = rng.random((H, W)) < 0.85
+    dom[0, 0] = True
+    n = int(dom.sum()); NL = int(rng.integers(2, 22)); cap = int(rng.integers(0, 4))
+    U = rng.random((n, NL))
+    if seed % 2:
+        U = U.round(2)                                  # many exact ties
+    a = solve(dom, U, cap, solver="dinic"); b = solve(dom, U, cap, solver="mbk")
+    assert abs(a.flow - b.flow) <= 1e-9 * max(1.0, a.flow)
+    assert abs(energy(U, a.labels) - energy(U, b.labels)) <= 1e-9 * max(1.0, a.flow)
+
+
+def test_mbk_without_extension_raises(monkeypatch):
+    """Requesting mbk when the extension is missing is an error, never a silent fallback to another back end."""
+    import sys
+    import refina
+    monkeypatch.setitem(sys.modules, "refina._mbk_ext", None)
+    monkeypatch.delattr(refina, "_mbk_ext", raising=False)     # the attribute set by an earlier successful import
+    with pytest.raises(ImportError, match="_mbk_ext"):
+        solve(np.ones((2, 2), bool), np.random.default_rng(0).random((4, 4)), 1, solver="mbk")
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+def test_large_unary_values_keep_the_cap_hard(solver):
+    """With cap 0 the nodes must agree. Unary costs of ~5e9 per end node would make a fixed INF of 1e9 cheaper to
+    violate than to obey; INF is computed per instance, so the constraint stays hard."""
+    dom = np.ones((1, 6), bool)
+    NL = 5
+    U = np.zeros((6, NL))
+    U[0] = 5e9 * np.arange(NL)[::-1] / (NL - 1)         # node 0 wants label NL-1
+    U[5] = 5e9 * np.arange(NL) / (NL - 1)               # node 5 wants label 0
+    r = solve(dom, U, cap=0, solver=solver)
+    assert len(set(r.labels.tolist())) == 1
+    assert abs(energy(U, r.labels) - 5e9) <= 1e-6 * 5e9
+
+
+def test_instance_inf_bounds_every_finite_cut():
+    from refina.solver import instance_inf
+    Us = np.random.default_rng(0).random((50, 8)) * 1e6
+    assert instance_inf(Us) > 10 * Us.sum()
+    with pytest.raises(ValueError):
+        instance_inf(np.array([[0.0, np.inf]]))
+    with pytest.raises(ValueError):
+        solve(np.ones((1, 2), bool), np.array([[0.0, np.nan], [0.0, 1.0]]), 1)
