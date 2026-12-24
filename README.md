@@ -88,6 +88,11 @@ Example on a remote volume:
 refina --tifxyz paths/ --m7 https://example.org/scroll/m7.zarr --level 0 --out refined/ --nproc 8 --jobs 4
 ```
 
+Measured on one public PHerc1203 segment (`auto_grown_20251005231446963`, cut to 9,406 vertices, 3.3 cm² at
+9.362 µm) with an m7 prediction volume on local disk: 30 s wall time with `--nproc 4` (16 s in the solver, including
+the numba compilation of the first call), 0.73 GB peak memory. 83 % of the vertices moved, median |d| 1.0 voxel,
+1.5 % at the ±5 voxel bound; 265 vertices with no complete quad were left in place.
+
 The same is available from Python:
 
 ```python
