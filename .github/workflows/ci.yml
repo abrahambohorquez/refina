@@ -1,0 +1,31 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install (with the optional C++ max-flow extension)
+        run: |
+          python -m pip install --upgrade pip
+          pip install -c requirements-lock.txt -e ".[test]"
+          python -c "import refina._mbk_ext; print('mbk extension built')"
+      - name: Tests
+        env:
+          NUMBA_CACHE_DIR: /tmp/numba_cache
+        run: pytest -q -rs
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the image, run the tests and --help inside it
+        run: bash docker/build_and_test.sh

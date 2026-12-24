@@ -33,6 +33,11 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--solver", choices=["dinic", "mbk", "pymaxflow"], default="dinic",
                     help="max-flow back end: dinic (default; float64, numba), mbk (Boykov-Kolmogorov, MIT; needs the optional "
                          "compiled extension) or pymaxflow (optional, GPL, installed separately)")
+    ap.add_argument("--joint", action="store_true",
+                    help="REFINA-K: solve each surface together with its neighbouring windings (w-1, w, w+1; names must end in the "
+                         "winding number) with a soft separation penalty (1e3 per violated requirement s >= 0.5 x local separation to the next winding; violations are reported in the summary). "
+                         "Off by default; about 1.2-1.5x the plain solve; all surfaces are held in memory at once; --jobs then "
+                         "runs blocks in parallel")
     ap.add_argument("--nproc", type=int, default=4, help="processes for volume sampling (default 4)")
     ap.add_argument("--jobs", type=int, default=1, help="surfaces solved in parallel (default 1)")
     ap.add_argument("--batch-nodes", type=int, default=20_000_000, help="refined-grid nodes sampled per batch (default 2e7)")
@@ -43,7 +48,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv=None) -> int:
     a = build_parser().parse_args(argv)
     prm = Params(labels=parse_labels(a.labels).tolist(), cap=a.cap, grid=a.grid, window=a.window, sample_step=a.sample_step,
-                 max_run=a.max_run, dist_cap=a.dist_cap, eps=a.eps, threshold=a.threshold, scale=a.scale, zmin=a.zmin, zmax=a.zmax, solver=a.solver)
+                 max_run=a.max_run, dist_cap=a.dist_cap, eps=a.eps, threshold=a.threshold, scale=a.scale, zmin=a.zmin, zmax=a.zmax, solver=a.solver, joint=a.joint)
     if len(prm.labels) < 2:
         raise SystemExit("--labels needs at least two labels")
     s = refine(a.tifxyz, a.m7, a.out, prm, include=a.include, exclude=a.exclude, nproc=a.nproc, jobs=a.jobs,

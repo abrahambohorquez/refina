@@ -12,7 +12,8 @@ import numpy as np
 from . import __version__
 from .export import apply_labels
 from .grid import densify
-from .solver import solve
+from .refina_k import block_window, find_partners, solve_block, winding_number
+from .solver import CutResult, neighbour_pairs, solve
 from .tifxyz import find_surfaces, read_tifxyz, write_tifxyz
 from .unary import DIST_CAP, EPS, MAX_RUN, THRESHOLD, label_values, unary
 from .volume import default_offsets, sample_stack
@@ -33,6 +34,7 @@ class Params:
     zmin: float | None = None   # optional z band of the solved domain [zmin, zmax)
     zmax: float | None = None
     solver: str = "dinic"       # max-flow back end: "dinic" (default), "mbk" (optional compiled extension) or "pymaxflow" (optional, GPL)
+    joint: bool = False         # REFINA-K: solve neighbouring windings jointly with a minimum separation (see refina_k.py)
 
     def cap_labels(self) -> int:
         SL = np.asarray(self.labels, np.float32)
@@ -58,6 +60,47 @@ def _solve_task(args):
     t0 = time.time()
     r = solve(dom, U, cap, solver=solver)
     return name, r, time.time() - t0
+
+
+def _joint_task(args):
+    name, ic, ws, doms, Us, partners, nxt, SL, cap, lfijo, solver = args
+    t0 = time.time()
+    if not doms[ic].any():
+        a, b = neighbour_pairs(doms[ic])
+        return name, CutResult(np.zeros(0, np.int8), 0.0, 0.0, a, b), 0.0, {}
+    r, info = solve_block(ic, ws, doms, Us, partners, nxt, SL, cap, lfijo, solver)
+    return name, r, time.time() - t0, info
+
+
+def _joint_tasks(items, tasks, prm: Params, SL, cap, nproc, log):
+    """One REFINA-K task per surface: its block of up to three consecutive windings (needs names ending in the winding number)."""
+    order = sorted(range(len(items)), key=lambda i: winding_number(items[i][1].name))
+    nums = [winding_number(items[i][1].name) for i in order]
+    if len(set(nums)) != len(nums):
+        raise ValueError("--joint: two surfaces have the same winding number")
+    pos_of = {num: k for k, num in enumerate(nums)}
+    doms = {k: items[i][3] for k, i in enumerate(order)}
+    Us = {k: tasks[i][2] for k, i in enumerate(order)}
+    nxt = {k: pos_of.get(num + 1) for k, num in enumerate(nums)}
+    lfijo = int(np.argmin(np.abs(SL)))
+    zq = prm.zmin if prm.zmin is not None else -1e9
+    partners = {}
+    for k, i in enumerate(order):
+        j = nxt[k]
+        if j is None or not doms[k].any():
+            continue
+        _, _, N2, dom, P2, _ = items[i]
+        jj = order[j]
+        partners[k] = find_partners(P2, N2, dom, items[jj][4], items[jj][2], items[jj][5], zq, workers=nproc)
+        z = partners[k]
+        log("partners", items[i][1].name, "->", items[jj][1].name, f"pairs with S_loc: {int((z['ok'] & np.isfinite(z['Sl'])).sum())} of {len(z['ok'])}")
+    out = []
+    for k, i in enumerate(order):
+        ws = [w for w in block_window(k, len(order)) if doms[w].any() or w == k]
+        sub = lambda d: {w: d[w] for w in ws if w in d}          # only what this block needs (it is pickled per task)
+        out.append((len(Us[k]), (items[i][1].name, k, ws, sub(doms), sub(Us), sub(partners), sub(nxt), SL, cap, lfijo, prm.solver)))
+    out.sort(key=lambda x: -x[0])               # largest blocks first
+    return [a for _, a in out]
 
 
 def refine(in_dir: str, volume, out_dir: str, prm: Params | None = None, include: str = "*", exclude: str | None = None,
@@ -93,6 +136,9 @@ def refine(in_dir: str, volume, out_dir: str, prm: Params | None = None, include
             batches.append(cur); cur, ncur = [], 0
     if cur:
         batches.append(cur)
+    if prm.joint and len(batches) > 1:
+        log(f"joint: all {len(paths)} surfaces are kept in one batch (a block needs its neighbouring windings); --batch-nodes ignored")
+        batches = [paths]
 
     for batch in batches:
         items, Ps, Ns = [], [], []
@@ -102,26 +148,27 @@ def refine(in_dir: str, volume, out_dir: str, prm: Params | None = None, include
                 raise ValueError(f"{p}: grid {S.valid.shape} too small")
             P2, N2, M2 = densify(S.points, S.valid, prm.grid)
             dom = domain(P2, M2, prm)
-            items.append((p, S, N2, dom)); Ps.append(P2[dom]); Ns.append(N2[dom])
+            items.append((p, S, N2, dom, P2 if prm.joint else None, M2 if prm.joint else None)); Ps.append(P2[dom]); Ns.append(N2[dom])
         P = np.concatenate(Ps); N = np.concatenate(Ns); del Ps, Ns
         stack = sample_stack(P, N, volume, offsets, prm.scale, nproc=nproc, level=level, log=log)
         del P, N
         tasks, a = [], 0
-        for p, S, N2, dom in items:
+        for p, S, N2, dom, _P2, _M2 in items:
             n = int(dom.sum())
             U, nruns = unary(stack[a:a + n], offsets, SL, prm.dist_cap, prm.eps, prm.sample_step, prm.threshold, prm.max_run)
             a += n
             summary["surfaces"][S.name] = dict(nodes=n, frac_nodes_with_run=float((nruns > 0).mean()) if n else 0.0)
             tasks.append((S.name, dom, U.astype(np.float32), cap, prm.solver))
         del stack
+        fn, tasks = (_solve_task, tasks) if not prm.joint else (_joint_task, _joint_tasks(items, tasks, prm, SL, cap, nproc, log))
         if jobs > 1 and len(tasks) > 1:
             ctx = mp.get_context("fork") if "fork" in mp.get_all_start_methods() else mp.get_context("spawn")
             with ctx.Pool(jobs, maxtasksperchild=1) as pool:
-                res = {r[0]: r for r in pool.imap_unordered(_solve_task, tasks, chunksize=1)}
+                res = {r[0]: r for r in pool.imap_unordered(fn, tasks, chunksize=1)}
         else:
-            res = {t[0]: _solve_task(t) for t in tasks}
-        for p, S, N2, dom in items:
-            _, r, secs = res[S.name]
+            res = {t[0]: fn(t) for t in tasks}
+        for p, S, N2, dom, _P2, _M2 in items:
+            _, r, secs = res[S.name][:3]
             lab, pi, pj = r.labels, r.pi, r.pj
             L = np.full(dom.shape, -1, np.int8 if len(SL) <= 127 else np.int32); L[dom] = lab
             if labels_dir:
@@ -136,6 +183,8 @@ def refine(in_dir: str, volume, out_dir: str, prm: Params | None = None, include
                       abs_d_max=float(np.abs(dn[moved]).max()) if moved.any() else 0.0,
                       frac_nodes_at_label_bound=float(((lab == 0) | (lab == nl - 1)).mean()) if len(lab) else 0.0,
                       frac_edges_at_cap=float((np.abs(lab[pi].astype(int) - lab[pj]) == cap).mean()) if len(pi) else 0.0)
+            if prm.joint:
+                st["joint"] = res[S.name][3]
             log(S.name, json.dumps(st))
     tot_n = sum(s["nodes"] for s in summary["surfaces"].values())
     summary["nodes"] = tot_n

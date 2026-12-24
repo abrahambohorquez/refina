@@ -76,9 +76,10 @@ def _labels_from_source_side(fuente, n, K):
     return lab
 
 
-def _solve_pymaxflow(Us, n, K, pi, pj, cap, INF):
+def _solve_pymaxflow(Us, n, K, pi, pj, cap, INF, extra=None):
     import maxflow                                  # optional (GPL); only on request
-    g = maxflow.Graph[float](n * K, n * (K - 1) + 2 * len(pi) * max(K - cap, 0))
+    n_extra = 0 if extra is None else len(extra["arcs"][0])
+    g = maxflow.Graph[float](n * K, n * (K - 1) + 2 * len(pi) * max(K - cap, 0) + n_extra)
     g.add_nodes(n * K)
     base = np.arange(n, dtype=np.int64) * K
     g.add_grid_tedges(base, Us[:, 0], np.zeros(n))
@@ -87,13 +88,24 @@ def _solve_pymaxflow(Us, n, K, pi, pj, cap, INF):
     g.add_edges(ci, ci + 1, Us[:, 1:K].ravel(), np.full(ci.size, INF))
     for src, dst in _constraint_edges(pi, pj, K, cap):
         g.add_edges(src, dst, np.full(src.size, INF), np.zeros(src.size))
+    if extra is not None:                           # REFINA-K separation arcs (see refina_k.py)
+        big = extra["big"]; a, b = extra["arcs"]
+        if len(a):
+            g.add_edges(a, b, np.full(len(a), big), np.zeros(len(a)))
+        if len(extra["source"]):
+            g.add_grid_tedges(extra["source"], np.full(len(extra["source"]), big), np.zeros(len(extra["source"])))
+        if len(extra["sink"]):
+            g.add_grid_tedges(extra["sink"], np.zeros(len(extra["sink"])), np.full(len(extra["sink"]), big))
     flujo = g.maxflow()
     seg = g.get_grid_segments(np.arange(n * K, dtype=np.int64))   # True = sink side
     return _labels_from_source_side(~seg, n, K), float(flujo)
 
 
-def _build_graph(Us, n, K, pi, pj, cap, INF):
-    """Edge list of the Ishikawa graph: (src, dst, cap_fwd, cap_rev, n_nodes, S, T), zero-capacity arcs dropped."""
+def _build_graph(Us, n, K, pi, pj, cap, INF, extra=None):
+    """Edge list of the Ishikawa graph: (src, dst, cap_fwd, cap_rev, n_nodes, S, T), zero-capacity arcs dropped.
+
+    `extra` (REFINA-K only): dict with ``arcs`` = (a, b) graph-node ids of arcs a -> b, ``source`` / ``sink`` = graph-node
+    ids with an arc S -> v / v -> T, and ``big`` = their finite capacity. None for the plain solve."""
     N = n * K; S, T = N, N + 1
     base = np.arange(n, dtype=np.int64) * K
     ci = (base[:, None] + np.arange(K - 1)[None, :]).ravel()
@@ -102,26 +114,31 @@ def _build_graph(Us, n, K, pi, pj, cap, INF):
              (ci, ci + 1, Us[:, 1:K].ravel(), np.full(ci.size, INF))]  # column: cost of label k / monotone
     for a, b in _constraint_edges(pi, pj, K, cap):
         parts.append((a, b, np.full(a.size, INF), np.zeros(a.size)))
+    if extra is not None:
+        big = extra["big"]; a, b = extra["arcs"]
+        parts.append((a, b, np.full(len(a), big), np.zeros(len(a))))
+        v = extra["source"]; parts.append((np.full(len(v), S), v, np.full(len(v), big), np.zeros(len(v))))
+        v = extra["sink"]; parts.append((v, np.full(len(v), T), np.full(len(v), big), np.zeros(len(v))))
     src, dst, cf, cr = (np.concatenate([p[i] for p in parts]) for i in range(4))
     keep = (cf > 0) | (cr > 0)
     return src[keep], dst[keep], cf[keep], cr[keep], N + 2, S, T
 
 
-def _solve_dinic(Us, n, K, pi, pj, cap, INF):
+def _solve_dinic(Us, n, K, pi, pj, cap, INF, extra=None):
     from .dinic import min_cut
-    src, dst, cf, cr, nn, S, T = _build_graph(Us, n, K, pi, pj, cap, INF)
+    src, dst, cf, cr, nn, S, T = _build_graph(Us, n, K, pi, pj, cap, INF, extra)
     flujo, fuente = min_cut(src, dst, cf, cr, nn, S, T, TOL)
     return _labels_from_source_side(fuente[:n * K], n, K), flujo
 
 
-def _solve_mbk(Us, n, K, pi, pj, cap, INF):
+def _solve_mbk(Us, n, K, pi, pj, cap, INF, extra=None):
     try:
         from . import _mbk_ext
     except ImportError as e:
         raise ImportError("solver 'mbk' needs the compiled extension refina._mbk_ext, which is not built in this "
                           "installation (it needs a C++ compiler and pybind11 at install time; reinstall with "
                           "`pip install .` after installing them). Use solver='dinic' instead.") from e
-    src, dst, cf, cr, nn, S, T = _build_graph(Us, n, K, pi, pj, cap, INF)
+    src, dst, cf, cr, nn, S, T = _build_graph(Us, n, K, pi, pj, cap, INF, extra)
     flujo, fuente = _mbk_ext.min_cut(src, dst, cf, cr, nn, S, T)
     return _labels_from_source_side(fuente[:n * K], n, K), float(flujo)
 

@@ -95,6 +95,28 @@ from refina.pipeline import Params, refine
 refine("paths/", "m7.zarr", "refined/", Params(cap=1.0), nproc=8)
 ```
 
+## REFINA-K: joint constraint between windings
+
+With `--joint`, each surface is solved together with its neighbouring windings (w-1, w, w+1; the surface names must
+end in the winding number, e.g. `w041`) in a single Ishikawa graph, and only the central winding's labels are kept.
+For every node p of winding w with a partner q on winding w+1 (nearest node of w+1 within 64 voxels,
+|n.m| >= 0.7), the cut must satisfy s(p) >= 0.5 x S_loc(p), where s is the distance along the normal between p moved
+and the tangent plane of w+1 moved, and S_loc is the median input separation over the 8 x 8 tile of the refined grid
+(tiles with fewer than 16 partnered nodes impose nothing). The requirement is encoded as extra implication arcs of
+capacity BIG = 1e3. **It is a soft penalty, not a hard constraint**: each violated requirement costs 1e3 in the
+objective, so the solver violates it wherever the unary saving is larger, and where it cannot be met at all. The
+run summary and log report, per surface (its block), `joint.violated_in_block` (requirements violated, counted on the
+labels) and `joint.big_arcs_paid` (= (flow - energy) / 1e3, the penalties paid). The neighbour cap, the unary and the labels are those of the
+plain solve; a partner outside the solved domain is held at d = 0. The constraint is off by default (`--joint`
+absent, or `Params(joint=True)` in Python) and works with all three `--solver` back ends. `--jobs` runs the blocks in
+parallel. All surfaces are kept in memory at once (the `--batch-nodes` batching is bypassed).
+
+**Recommended when several neighbouring windings are refined together.** On the development domain of PHerc1203, plain REFINA raises our sheet-repeat measure (share of nodes with a node of another winding within 2 voxels along the normal and 3 voxels laterally) from 5.2 % to 13.8 %; REFINA-K keeps it at 6.4 %, at a cost of 0.1-0.2 points of the within-2-voxel share. Zig-zag between neighbouring windings (~20 % of nodes) is unchanged.
+
+Cost: about 1.2-1.5x the plain solve. On PHerc1203 (86 windings, 2 blocks in parallel) the full run took 4,435 s.
+
+Development result: REFINA-K extends this to the upper part of PHerc1203 (z 10240-12288): 39.85 % -> 54.46 % on 124 patches looked at once before with another fit.
+
 ## Limits
 
 - **±5 voxel reach.** A node more than 5 voxels from the sheet cannot reach it. It stops at the bound, or
@@ -104,7 +126,8 @@ refine("paths/", "m7.zarr", "refined/", Params(cap=1.0), nproc=8)
   cap forces them to. REFINA does not fill in missing prediction.
 - **Neighbouring windings.** The unary only sees the nearest crossing. If the input surface is closer to the
   adjacent winding than to its own, REFINA snaps it onto the wrong sheet, and two input surfaces can end up on
-  the same sheet. Nothing in the cut enforces order or separation between surfaces.
+  the same sheet. By default nothing in the cut enforces order or separation between surfaces; the optional
+  `--joint` constraint (REFINA-K, below) does, and is off unless requested.
 - **Cap saturation.** With a 1 voxel cap on the dense grid, steep corrections are spread over several nodes.
   The summary reports the fraction of neighbour pairs at the cap.
 - **Nodes next to invalid ones.** A native node moves only if the native quad of which it is the first corner
@@ -115,8 +138,8 @@ refine("paths/", "m7.zarr", "refined/", Params(cap=1.0), nproc=8)
 ## Layout
 
 ```
-refina/      tifxyz I/O, densification, volume sampling, unary, Ishikawa solver, exporter, pipeline, CLI
-tests/       solver vs exhaustive enumeration, tifxyz round trip, synthetic flat-sheet recovery
+refina/      tifxyz I/O, densification, volume sampling, unary, Ishikawa solver, REFINA-K, exporter, pipeline, CLI
+tests/       solver vs exhaustive enumeration, tifxyz round trip, synthetic flat-sheet recovery, REFINA-K vs enumeration
 ```
 
 ## Acknowledgements and data
@@ -147,6 +170,10 @@ tests/       solver vs exhaustive enumeration, tifxyz round trip, synthetic flat
   a dependency of REFINA and is not included in this repository. It is imported only when `--solver pymaxflow`
   is requested.
 - Data: Vesuvius Challenge open data (scrollprize.org).
+
+## Continuous integration
+
+`.github/workflows/ci.yml` installs the package with the optional C++ extension and runs the test suite (including the 40 cross-checks of `--solver mbk` against the Dinic solver, which are skipped where the extension is not built), and builds the Docker image with `docker/build_and_test.sh`.
 
 ## Licence
 
